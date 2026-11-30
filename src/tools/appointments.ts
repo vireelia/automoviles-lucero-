@@ -582,7 +582,16 @@ export async function createAppointmentWithCalendar(args: Parameters<typeof crea
     }
     const startMs = madridLocalToUtcMs(args.requested_date!, minutes);
     const endMs = startMs + APPOINTMENT_MINUTES * 60000;
-    const busy = await calendarBusy(new Date(startMs).toISOString(), new Date(endMs).toISOString());
+    // Si Google no responde (token caducado, caída), la visita se guarda igual en el CRM
+    // como pendiente de confirmar: antes se perdía entera (caso real 29/11/2026, invalid_grant).
+    let busy: { start: string; end: string }[];
+    try {
+      busy = await calendarBusy(new Date(startMs).toISOString(), new Date(endMs).toISOString());
+    } catch (err) {
+      console.error("[create_appointment] Google Calendar no responde, se guarda sin comprobar agenda:", err);
+      const aviso = "Agenda de Google sin comprobar (no respondía): revisar que el hueco esté libre al confirmar.";
+      return await createAppointment({ ...args, notes: args.notes ? `${args.notes} · ${aviso}` : aviso });
+    }
     if (busy.some((b) => Date.parse(b.start) < endMs && Date.parse(b.end) > startMs)) {
       // 23/11/2026 (24% de intentos chocaban): se devuelven ya los huecos
       // libres reales para ofrecer otro al momento, sin otra consulta.
@@ -611,12 +620,19 @@ export async function createAppointmentWithCalendar(args: Parameters<typeof crea
     // Agente que la solicitó (20/10/2026, sección 15: tres identidades) --
     // antes decía siempre "Miguel" aunque viniera de WhatsApp/correo.
     const requestedByAgent = args.channel === "VOICE" ? "Miguel" : args.channel === "EMAIL" ? "Daniel" : args.channel === "WHATSAPP" || args.channel === "CHAT" || args.channel === "FACEBOOK" ? "Carolina" : "el asistente virtual";
-    const event = await calendarCreateEvent({
+    let event: { id: string };
+    try {
+      event = await calendarCreateEvent({
       summary: `Cita Lucero (${args.appointment_type ?? "visita"}) -- pendiente de confirmar`,
       description: `Solicitada por ${requestedByAgent}. Teléfono: ${args.lead_phone ?? "sin teléfono"}. Vehículo: ${args.vehicle_id ?? "sin vehículo"}. ${args.notes ?? ""}`.trim(),
       startLocal: `${args.requested_date}T${hh}:${mm}:00`,
       endLocal: `${args.requested_date}T${eh}:${em}:00`,
-    });
+      });
+    } catch (err) {
+      // La visita ya está guardada en el CRM; solo falta el evento en Google.
+      console.error("[create_appointment] visita guardada pero sin evento en Google Calendar:", err);
+      return result;
+    }
 
     // Bajo bloqueo, solo este campo de esta cita (09/11/2026): antes se
     // reescribía la lista entera leída al principio de la función, pudiendo
