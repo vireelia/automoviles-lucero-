@@ -9,6 +9,7 @@ import { conversationStage, maxUserTurnsFor, esComercial, type Stage } from "./c
 import { withPersistentLock, markOncePerWindow } from "../locks.js";
 import { raiseAlert } from "../alerts/alerts.js";
 import { checkCrossChannelCollision, markAutomaticReply } from "../tools/leads.js";
+import { isHumanActive } from "../tools/human-takeover.js";
 
 // Agente de chat propio (fuera de Retell). Usa el mismo prompt (núcleo
 // común + addendum de chat) y las mismas 26 herramientas que el agente de
@@ -608,6 +609,17 @@ async function handleChatMessageUnlocked(
   // IA (igual que un 429), que ya hace que el canal de origen lo encole
   // para reintentarlo en vez de descartarlo en silencio (ver
   // enqueuePendingReply en server.ts/email/agent.ts).
+  // Human Takeover (01/12/2026): primera comprobación, ANTES de generar --
+  // una persona del equipo lleva esta conversación. A diferencia de la
+  // colisión de abajo, NO se encola para reintentar: lo que el cliente dice
+  // mientras la persona atiende lo atiende la persona, y al reactivarse la
+  // IA nunca contesta mensajes antiguos.
+  if (channel === "WHATSAPP" || channel === "EMAIL") {
+    if (isHumanActive({ channel: channel === "WHATSAPP" ? "whatsapp" : "email", contact })) {
+      console.log(`[chat] human takeover activo para ${channel}/${contact}: la IA no responde.`);
+      return { reply: "", tool_runs: 0, ai_failed: false, silent: true };
+    }
+  }
   if (channel !== "CHAT") {
     const colision = checkCrossChannelCollision(channel, contact);
     if (colision.blocked) {

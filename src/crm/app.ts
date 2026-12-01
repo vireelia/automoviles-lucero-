@@ -13,6 +13,7 @@ import { pendingAlerts, markAlertDone, deleteAlert, type AlertKind } from "../al
 import { moveToTrash, moveManyToTrash, listTrash, restoreFromTrash, purgeFromTrash } from "./trash.js";
 import { tryAutoCreateReservation } from "../tools/requests.js";
 import { notifyVisitCancelled, notifyVisitScheduled } from "../tools/team-notify.js";
+import { registerHumanIntervention, reactivateAgent, takeControl, takeoverStatus, waKey, emailKey, getTakeoverConfig, setTakeoverConfig, listTakeovers } from "../tools/human-takeover.js";
 import { normalizePhone, upsertLead, mergeLeads, markHumanTookOver, clearHumanTookOver, isRealName, knownRealName } from "../tools/leads.js";
 import { parseCochesNetJsonBlock, parseCochesNetReplyMessage, extractWallapopContact, isCochesNetSharedSender, extractCochesNetClientIdentity } from "../email/interest.js";
 import { listTasks, createManualTask, createAutoTask, completeTask, assignTask, type Task, type TaskType } from "../tools/tasks.js";
@@ -3306,7 +3307,7 @@ crm.post("/correos/:id", async (req, res) => {
   }
   if (accion === "pausar_chat" || accion === "reanudar_chat") {
     setEmailContactPaused(m.from, accion === "pausar_chat", me(res).email);
-    if (accion === "reanudar_chat") clearHumanTookOver({ email: m.from });
+    if (accion === "reanudar_chat") { clearHumanTookOver({ email: m.from }); reactivateAgent({ channel: "email", contact: m.from, threadId: m.thread_id ?? null, by: me(res).email }); }
     return back(res, volver, accion === "pausar_chat" ? "Daniel pausado para este remitente" : "Daniel reactivado para este remitente");
   }
   // Acciones nuevas del módulo mensajes/clientes (18/10/2026), solo
@@ -3333,6 +3334,7 @@ crm.post("/correos/:id", async (req, res) => {
     // una gestión humana que el agente no puede ver.
     setEmailContactPaused(m.from, true, me(res).email);
     markHumanTookOver({ email: m.from, by: me(res).email });
+    void registerHumanIntervention({ channel: "email", contact: m.from, threadId: m.thread_id ?? null, by: me(res).email, source: "crm" });
     save("email_inbox", inbox);
     return back(res, volver, "Hecho -- Daniel queda pausado para este remitente hasta que lo reactivéis.");
   }
@@ -3348,6 +3350,7 @@ crm.post("/correos/:id", async (req, res) => {
   m.answered_by = "equipo";
   setEmailContactPaused(m.from, true, me(res).email);
   markHumanTookOver({ email: m.from, by: me(res).email });
+    void registerHumanIntervention({ channel: "email", contact: m.from, threadId: m.thread_id ?? null, by: me(res).email, source: "crm" });
   save("email_inbox", inbox);
   if (delivery.status === "sent") back(res, volver, "Respuesta enviada -- Daniel queda pausado para este remitente hasta que lo reactivéis.");
   else if (delivery.status === "queued") back(res, volver, "Respuesta guardada: se enviará cuando Gmail esté conectado");
@@ -3655,7 +3658,7 @@ crm.post("/whatsapp/:id", whatsappAttachmentUpload.single("adjunto"), async (req
   }
   if (accion === "pausar_chat" || accion === "reanudar_chat") {
     setWhatsappChatPaused(m.phone, accion === "pausar_chat", me(res).email);
-    if (accion === "reanudar_chat") clearHumanTookOver({ phone: m.phone });
+    if (accion === "reanudar_chat") { clearHumanTookOver({ phone: m.phone }); reactivateAgent({ channel: "whatsapp", contact: m.phone, by: me(res).email }); }
     return back(res, volver, accion === "pausar_chat" ? "Carolina pausada en este chat" : "Carolina reactivada en este chat");
   }
   // Responder de verdad desde el CRM (25/10/2026, petición real: "que se
@@ -3685,6 +3688,7 @@ crm.post("/whatsapp/:id", whatsappAttachmentUpload.single("adjunto"), async (req
     // con el mismo botón de siempre ("Reanudar IA aquí").
     setWhatsappChatPaused(m.phone, true, me(res).email);
     markHumanTookOver({ phone: m.phone, by: me(res).email });
+    void registerHumanIntervention({ channel: "whatsapp", contact: m.phone, by: me(res).email, source: "crm" });
     // FALLO REAL detectado (27/10/2026, "algunos mensajes no se pueden
     // enviar a whatsapp... no aparecen en el chat real ni en el CRM"):
     // cuando el envío fallaba, antes no se guardaba nada -- el único
@@ -3724,6 +3728,7 @@ crm.post("/whatsapp/:id", whatsappAttachmentUpload.single("adjunto"), async (req
     // de arriba.
     setWhatsappChatPaused(m.phone, true, me(res).email);
     markHumanTookOver({ phone: m.phone, by: me(res).email });
+    void registerHumanIntervention({ channel: "whatsapp", contact: m.phone, by: me(res).email, source: "crm" });
     m.answered = true;
     m.answered_by = "equipo";
     m.reply_text = caption || (attachmentType === "image" ? "📷 Foto" : "🎤 Audio");
@@ -4096,6 +4101,7 @@ function whatsappDetailFor(selected: WhatsappMessage, allLeads: Lead[], volver: 
 ${lead?.vehicle_interest ? (findExactVehicleMatch(lead.vehicle_interest) ? vehicleCard(findExactVehicleMatch(lead.vehicle_interest)!) : `<p class="sub" style="margin:4px 0 0">Interés: <b>${esc(lead.vehicle_interest)}</b></p>`) : ""}
 <div class="meta-grid">${origenPortal ? `<div>Origen<b>${esc(origenPortal)}</b></div>` : ""}<div>Mensajes<b>${thread.length}</b></div><div>Último<b>${esc(fmtDate(thread[thread.length - 1]?.created_at ?? selected.created_at))}</b></div><div>Estado<b>${statusPill(waStatus.label, waStatus.tone)}</b></div></div>
 ${agentToggleBox}
+${takeoverBox("whatsapp", selected.phone, null, volver)}
 ${selected.answered && selected.delivered === false ? `<div class="box" style="background:#fdecea;border:1px solid var(--urgent);margin-bottom:12px;margin-top:10px">⚠️ La respuesta del ${esc(fmtDate(selected.created_at))} no se pudo entregar (fallo real de envío de ese momento, ya pasado). Si el cliente sigue sin respuesta, escríbele ahora desde el cuadro de abajo -- WhatsApp funciona con normalidad hoy.</div>` : ""}
 <h3 style="margin-bottom:6px;margin-top:12px">Conversación</h3><div class="wa-thread">${threadHtml}${typingRow}</div>
 <div class="wa-composer">
@@ -4229,6 +4235,7 @@ function correoDetailFor(selected: InboxMail, allLeads: Lead[], volver: string):
 ${lead?.vehicle_interest ? (findExactVehicleMatch(lead.vehicle_interest) ? vehicleCard(findExactVehicleMatch(lead.vehicle_interest)!) : `<p class="sub" style="margin:4px 0 0">Interés: <b>${esc(lead.vehicle_interest)}</b></p>`) : ""}
 <div class="meta-grid"><div>Correos<b>${items.length}</b></div><div>Portal<b>${esc(platformLabel(selected.portal))}</b></div><div>Estado<b>${statusPill(mailStatus.label, mailStatus.tone)}</b></div></div>
 ${agentToggleBox}
+${takeoverBox("email", selected.from, selected.thread_id ?? null, volver)}
 ${selected.outcome === "pendiente_gestion_portal" ? `<div class="box" style="background:#fff4e0;border:1px solid var(--warn);margin-bottom:12px">Hay que responder desde ${esc(platformLabel(selected.portal))}, no por correo.</div>` : ""}
 ${selected.outcome === "pendiente_whatsapp_manual" ? `<div class="box" style="background:#fff4e0;border:1px solid var(--warn);margin-bottom:12px"><b>Este cliente pidió que le escriban solo por WhatsApp</b> -- este correo es solo el aviso, no hace falta (ni sirve) responderlo por aquí. El envío automático por WhatsApp falló, hace falta escribirle a mano.${extractWaLink(selected.draft_note ?? "") ? ` ${waButton(extractWaLink(selected.draft_note ?? "")!.replace("https://wa.me/", ""), "")}` : ""}</div>` : ""}
 <h3 style="margin-bottom:6px">Asunto</h3><p>${esc(selected.subject || "(sin asunto)")}</p>
@@ -6085,6 +6092,66 @@ function voiceCallStats() {
   const transferNadie = recentCalls.filter((c) => c.transfer_outcome === "ninguno_respondio_registrado").length;
   return { recentCalls, lastCall, totalCostEur, escalatedCount, transferRamon, transferJose, transferNadie };
 }
+
+
+// ---------- Human Takeover (01/12/2026) ----------
+function takeoverBox(channel: "whatsapp" | "email", contact: string, threadId: string | null, volver: string): string {
+  const st = takeoverStatus(channel === "whatsapp" ? waKey(contact) : emailKey(contact));
+  const agente = channel === "whatsapp" ? "Carolina" : "Daniel";
+  const fmt = (d: string | null) => (d ? new Date(d).toLocaleString("es-ES", { timeZone: "Europe/Madrid", dateStyle: "short", timeStyle: "short" }) : "—");
+  const human = st.state === "HUMAN_ACTIVE";
+  const restante = st.reactivates_at ? Math.max(0, Math.ceil((new Date(st.reactivates_at).getTime() - Date.now()) / 60000)) : null;
+  const hidden = `<input type="hidden" name="channel" value="${channel}"><input type="hidden" name="contact" value="${esc(contact)}"><input type="hidden" name="thread" value="${esc(threadId ?? "")}"><input type="hidden" name="volver" value="${esc(volver)}">`;
+  const btn = (accion: string, label: string, cls: string) => `<button class="btn ${cls}" type="submit" name="accion" value="${accion}">${label}</button>`;
+  return `<div class="box" style="background:${human ? "var(--warn-bg)" : "var(--panel)"};margin:10px 0">
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+<span><b>${human ? `👤 Humano activo` : `🤖 ${agente} activo`}</b>${human ? ` · Responsable: ${esc(st.responsible ?? "equipo")} · Última intervención: ${fmt(st.last_human_at)} · ${st.indefinite ? "Pausa indefinida" : `Se reactiva en ${restante} min`}` : st.last_human_at ? ` · Última intervención humana: ${fmt(st.last_human_at)}` : ""}</span>
+<form method="post" action="/crm/control-humano" style="display:flex;gap:6px">${hidden}${human ? btn("reactivar", `Reactivar ${agente}`, "ok") : btn("tomar", "Tomar control", "light")}${st.indefinite ? "" : btn("indefinida", "Pausa indefinida", "light")}<a class="btn light" href="/crm/control-humano">Historial y tiempos</a></form>
+</div></div>`;
+}
+
+crm.post("/control-humano", (req, res) => {
+  const channel = req.body.channel === "email" ? "email" : req.body.channel === "whatsapp" ? "whatsapp" : null;
+  const contact = String(req.body.contact ?? "").trim();
+  const threadId = String(req.body.thread ?? "").trim() || null;
+  const volver = String(req.body.volver ?? "/crm").startsWith("/crm") ? String(req.body.volver) : "/crm";
+  if (req.body.accion === "config") {
+    if (!onlyAdmin(res)) return back(res, "/crm", "Solo el administrador puede cambiar los tiempos");
+    setTakeoverConfig({ whatsapp_minutes: Number(req.body.whatsapp_minutes), email_minutes: Number(req.body.email_minutes) }, me(res).email);
+    return back(res, "/crm/control-humano", "Tiempos guardados");
+  }
+  if (!channel || !contact) return back(res, volver, "Falta el contacto");
+  const by = me(res).email;
+  if (req.body.accion === "reactivar") {
+    reactivateAgent({ channel, contact, threadId, by });
+    return back(res, volver, "Agente reactivado: solo contestará mensajes nuevos");
+  }
+  takeControl({ channel, contact, threadId, by, indefinite: req.body.accion === "indefinida" });
+  return back(res, volver, req.body.accion === "indefinida" ? "Pausa indefinida activada" : "Control tomado: el agente no responde");
+});
+
+crm.get("/control-humano", (req, res) => {
+  const cfg = getTakeoverConfig();
+  const rows = listTakeovers().sort((a, b) => (b.last_human_at ?? "").localeCompare(a.last_human_at ?? ""));
+  const fmt = (d: string | null) => (d ? new Date(d).toLocaleString("es-ES", { timeZone: "Europe/Madrid", dateStyle: "short", timeStyle: "short" }) : "—");
+  const tabla = rows.length
+    ? `<table><tr><th>Contacto</th><th>Estado</th><th>Responsable</th><th>Última intervención</th><th>Historial</th></tr>${rows
+        .map((r) => {
+          const st = takeoverStatus(r.key);
+          const hist = r.history.slice(-5).reverse().map((h) => `${fmt(h.at)} ${esc(h.action)} (${esc(h.by ?? h.source)})`).join("<br>");
+          return `<tr><td>${esc(r.key)}</td><td>${st.state === "HUMAN_ACTIVE" ? (st.indefinite ? "Humano (indefinido)" : "Humano activo") : "Agente activo"}</td><td>${esc(r.responsible ?? "—")}</td><td>${fmt(r.last_human_at)}</td><td style="font-size:12px">${hist}</td></tr>`;
+        })
+        .join("")}</table>`
+    : `<p class="sub">Todavía no hay intervenciones humanas registradas.</p>`;
+  const admin = me(res).role === "admin";
+  res.send(page("control-humano", me(res), `<h1>Control humano</h1>
+<p class="sub">Cuando alguien del equipo escribe a un cliente (app de WhatsApp Business, panel de Zernio, Gmail o este CRM), el agente se pausa en esa conversación y se reactiva solo tras el tiempo sin intervención indicado aquí. Al reactivarse nunca contesta mensajes antiguos.</p>
+${admin ? `<form method="post" action="/crm/control-humano" class="box" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap"><input type="hidden" name="accion" value="config">
+<label>WhatsApp (minutos)<br><input id="to-wa" type="number" min="1" max="1440" name="whatsapp_minutes" value="${cfg.whatsapp_minutes}"></label>
+<label>Correo (minutos)<br><input id="to-mail" type="number" min="1" max="1440" name="email_minutes" value="${cfg.email_minutes}"></label>
+<button class="btn ok" type="submit">Guardar</button></form>` : `<p>Reactivación: WhatsApp ${cfg.whatsapp_minutes} min · Correo ${cfg.email_minutes} min.</p>`}
+<h3>Conversaciones</h3>${tabla}`, typeof req.query.msg === "string" ? req.query.msg : undefined));
+});
 
 crm.get("/integraciones", (req, res) => {
   if (!onlyAdmin(res)) return back(res, "/crm", "Esta sección es solo para el administrador");

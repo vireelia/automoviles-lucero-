@@ -60,6 +60,19 @@ import { withPersistentLockOrSkip } from "./locks.js";
 import { enqueueWhatsappBatchMessage, startWhatsappBatchPoller, combineBatchText, claimBatchOnce, type BatchItem } from "./chat/whatsapp-batch.js";
 import { understandMedia } from "./chat/media-understanding.js";
 import { createAutoTask, listTasks, completeTask } from "./tools/tasks.js";
+import { classifyZernioSent, registerHumanIntervention, shouldAgentAnswer, sweepExpiredTakeovers } from "./tools/human-takeover.js";
+import { startGmailSentWatcher } from "./email/sent-watcher.js";
+
+// Human Takeover: reactivación automática por inactividad (cada minuto).
+setInterval(() => {
+  try {
+    const keys = sweepExpiredTakeovers();
+    if (keys.length) console.log(`[human-takeover] agente reactivado automáticamente: ${keys.join(", ")}`);
+  } catch (err) {
+    console.error("[human-takeover] sweep", err instanceof Error ? err.message : err);
+  }
+}, 60_000);
+startGmailSentWatcher();
 
 // Reintento de respuestas pendientes por fallo de la IA, con las mismas
 // protecciones que el mensaje entrante (agente/chat pausado, modo prueba).
@@ -72,6 +85,12 @@ setInterval(async () => {
         const solo = process.env.WHATSAPP_SOLO_RESPONDER_A?.trim().replace(/^\+/, "");
         if (!isWhatsappZernioAgentEnabled() || isWhatsappChatPaused(item.contact) || (solo && item.contact.replace(/^\+/, "") !== solo)) {
           return { ok: false, error: "agente_pausado_o_modo_prueba" };
+        }
+        // Human Takeover: un pendiente que llegó antes de la intervención
+        // humana (o mientras dura) ya lo atendió la persona -- se descarta,
+        // nunca se reenvía tras reactivar.
+        if (!shouldAgentAnswer({ channel: "whatsapp", contact: item.contact, inboundAt: item.received_at }).ok) {
+          return { ok: true };
         }
       }
       const result = await handleChatMessage(item.contact, item.text, item.channel, item.contact);
@@ -1934,6 +1953,7 @@ app.post("/channels/whatsapp/inbound__disabled", requireAdminToken, async (req, 
       enqueuePendingReply("WHATSAPP", from, text);
       return;
     }
+    if (result.silent) return; // p. ej. human takeover activo: nada que enviar
     let delivered = false;
     if (isWhatsappConnected()) {
       const sent = await sendWhatsappText(from, result.reply);
@@ -2050,6 +2070,27 @@ app.post("/webhooks/zernio-whatsapp", async (req, res) => {
 
   try {
     const body = req.body ?? {};
+    // Human Takeover (01/12/2026): "message.sent" escrito por una persona
+    // (app WhatsApp Business del móvil o panel de Zernio) pausa a Carolina
+    // en esa conversación. Los envíos de Carolina (sentVia=api) se ignoran.
+    // Requiere que la suscripción del webhook en Zernio incluya message.sent.
+    if (body.event === "message.sent") {
+      if (process.env.ZERNIO_WHATSAPP_ACCOUNT_ID && body.account?.accountId !== process.env.ZERNIO_WHATSAPP_ACCOUNT_ID) return;
+      if (body.message?.platform && body.message.platform !== "whatsapp") return;
+      if (classifyZernioSent(body) !== "human") return;
+      const customer: string | undefined = body.conversation?.participantId;
+      if (!customer) return;
+      const r = await registerHumanIntervention({
+        channel: "whatsapp",
+        contact: customer,
+        by: body.message?.source === "whatsapp_business_app" ? "App WhatsApp Business" : "Panel Zernio",
+        source: body.message?.source === "whatsapp_business_app" ? "whatsapp_app" : "zernio_panel",
+        messageId: body.message?.platformMessageId ?? body.message?.id ?? body.id ?? null,
+        at: body.message?.sentAt,
+      });
+      if (r.registered) console.log(`[human-takeover] intervención humana en WhatsApp con ${customer}: Carolina en pausa.`);
+      return;
+    }
     if (body.event !== "message.received") return;
     if (process.env.ZERNIO_WHATSAPP_ACCOUNT_ID && body.account?.accountId !== process.env.ZERNIO_WHATSAPP_ACCOUNT_ID) return;
 

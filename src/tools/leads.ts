@@ -78,7 +78,7 @@ const CROSS_CHANNEL_COLLISION_WINDOW_MS = 90_000;
 // una coincidencia débil (nombre, parecido de texto). Si no hay lead
 // encontrado con esa identidad exacta, no hay nada que coordinar -- se
 // deja pasar (nunca se bloquea a ciegas por falta de dato).
-function findLeadByIdentity(args: { phone?: string | null; email?: string | null }): Lead | undefined {
+export function findLeadByIdentity(args: { phone?: string | null; email?: string | null }): Lead | undefined {
   const leads = readLeads();
   const normalizedPhone = args.phone ? normalizePhone(args.phone) : undefined;
   if (normalizedPhone) return leads.find((l) => l.phone === normalizedPhone);

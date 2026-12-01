@@ -27,6 +27,7 @@ import { contactoAutorizado } from "./chat/whatsapp-window.js";
 import { isWhatsappChatPaused, isEmailContactPaused } from "./tools/agent-toggle.js";
 import { getOfficialStatus } from "./tools/vehicle-state.js";
 import { currentVehicles } from "./data/vehicles-current.js";
+import { isHumanActive } from "./tools/human-takeover.js";
 // sendWhatsappText (integrations/whatsapp.ts) y deliverEmail (email/agent.ts)
 // importan de este mismo archivo (authorizeOutboundMessage) -- importarlos
 // aquí arriba crearía un ciclo ESM real. Se importan de forma perezosa
@@ -88,6 +89,16 @@ function registrarBloqueo(input: AuthorizeOutboundMessageInput, motivo: string):
 
 export function authorizeOutboundMessage(input: AuthorizeOutboundMessageInput): AuthorizeOutboundMessageResult {
   if (input.allowProactive === true) return { ok: true };
+
+  // Human Takeover (01/12/2026): segunda comprobación, JUSTO antes de enviar
+  // -- si una persona intervino mientras la IA generaba la respuesta, la
+  // respuesta ya generada se descarta aquí. Las excepciones explícitas
+  // (allowProactive: recordatorios de cita, avisos al equipo, envíos manuales
+  // del CRM) salen arriba y no se ven afectadas.
+  if (input.phone && isHumanActive({ channel: input.channel, contact: input.phone })) {
+    registrarBloqueo(input, "human_takeover_activo");
+    return { ok: false, motivo: "human_takeover_activo" };
+  }
 
   if (input.lastInboundAt === null) {
     registrarBloqueo(input, "sin_evento_entrante_real_conocido");
@@ -244,7 +255,7 @@ export async function authorizeAndSendOutbound(input: AuthorizeAndSendOutboundIn
 
   // Chequeo 5: intervención humana -- el equipo está llevando este contacto
   // a mano, el agente no le escribe por encima.
-  const pausado = input.channel === "whatsapp" ? isWhatsappChatPaused(input.phone) : isEmailContactPaused(input.phone);
+  const pausado = (input.channel === "whatsapp" ? isWhatsappChatPaused(input.phone) : isEmailContactPaused(input.phone)) || (!input.allowProactive && isHumanActive({ channel: input.channel, contact: input.phone }));
   if (pausado) {
     registrarDecision(input, "bloqueado", "intervencion_humana_pausado");
     return { ok: false, motivo: "intervencion_humana_pausado" };

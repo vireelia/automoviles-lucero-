@@ -22,6 +22,7 @@ import { sendWhatsappText, isWhatsappConnected, explainWhatsappSendError } from 
 import { isContactoInicialTemplateApproved } from "../integrations/zernio.js";
 import { authorizeOutboundMessage, sendVehicleContactTemplateGuarded, sendGenericContactTemplateGuarded } from "../outbound-guard.js";
 import { getOfficialStatus } from "../tools/vehicle-state.js";
+import { shouldAgentAnswer, isHumanActive } from "../tools/human-takeover.js";
 import { currentVehicles } from "../data/vehicles-current.js";
 
 // Causa raíz real del incidente reportado por Ramón (17/11/2026):
@@ -358,8 +359,14 @@ export async function deliverEmail(
       delivery = { status: "failed", error: "El dominio de destino no tiene servidor de correo real -- no se ha intentado enviar, para no generar un rebote en el buzón real." };
     } else {
       try {
-        await sendGmail(to, subject, body, thread);
-        delivery = { status: "sent" };
+        // Human Takeover: comprobación final por HILO justo antes de enviar
+        // (la de outbound-guard mira el destinatario; aquí el hilo de Gmail).
+        if (!authz.allowProactive && thread?.threadId && isHumanActive({ channel: "email", contact: to, threadId: thread.threadId })) {
+          delivery = { status: "failed", error: "bloqueado_human_takeover" };
+        } else {
+          await sendGmail(to, subject, body, thread);
+          delivery = { status: "sent" };
+        }
       } catch (err) {
         delivery = { status: "failed", error: err instanceof Error ? err.message : String(err) };
       }
@@ -661,6 +668,14 @@ export async function processInboundEmail(
   ).catch(() => processed.some((p) => p.key === `${email.from}|${email.messageKey}` && !(fromQueue && p.outcome === "en_cola_fallo_ia")));
   if (yaProcesado) {
     return { outcome: "duplicate" };
+  }
+  // Human Takeover (01/12/2026): si una persona del equipo ya está llevando
+  // este hilo (respondió desde Gmail o desde el CRM), Daniel no genera nada.
+  // Se marca procesado: al reactivarse nunca contesta correos antiguos.
+  if (!shouldAgentAnswer({ channel: "email", contact: email.from, threadId: email.threadId, inboundAt: email.receivedAt ?? null }).ok) {
+    recordInbox(email, "intervencion_humana", { draftNote: "No contestado automáticamente: una persona del equipo está llevando esta conversación." });
+    await marcarProcesado(email, "intervencion_humana");
+    return { outcome: "intervencion_humana" };
   }
   // Barrera de activación (10/11/2026, LUCERO_NO_AUTO_BEFORE): antes de
   // cualquier respuesta o primer contacto automático, usando la fecha REAL

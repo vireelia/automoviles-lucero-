@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { readCollection, writeCollection } from "../store.js";
+import { readCollection, writeCollection, mutateCollectionSync } from "../store.js";
 
 // Scopes mínimos para lo que hace Miguel: enviar correo desde la cuenta del
 // negocio, leer su bandeja (para no contestar dos veces) y gestionar su
@@ -222,10 +222,49 @@ export async function sendGmail(
     headers.push(`In-Reply-To: ${reply.inReplyTo}`, `References: ${reply.inReplyTo}`);
   }
   const raw = Buffer.from(`${headers.join("\r\n")}\r\n\r\n${text}`, "utf8").toString("base64url");
-  return googleFetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+  const sent = (await googleFetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
     method: "POST",
     body: JSON.stringify(reply ? { raw, threadId: reply.threadId } : { raw }),
-  }) as Promise<{ id: string; threadId: string }>;
+  })) as { id: string; threadId: string };
+  // Human Takeover (01/12/2026): todo lo que envía el SISTEMA queda anotado;
+  // el vigilante de Enviados trata cualquier otro enviado como escrito por
+  // una persona desde Gmail.
+  try {
+    if (sent?.id) markSystemSentGmail(sent.id);
+  } catch (err) {
+    console.error("[google] no se pudo anotar el id enviado:", err instanceof Error ? err.message : err);
+  }
+  return sent;
+}
+
+export function markSystemSentGmail(id: string): void {
+  mutateCollectionSync<{ id: string; at: string }>("system_sent_gmail_ids", (items) => {
+    if (!items.some((x) => x.id === id)) items.push({ id, at: new Date().toISOString() });
+    return items.slice(-2000);
+  });
+}
+
+export function isSystemSentGmail(id: string): boolean {
+  return readCollection<{ id: string }>("system_sent_gmail_ids").some((x) => x.id === id);
+}
+
+// Enviados recientes (carpeta SENT) para detectar respuestas manuales.
+export async function gmailListSentSince(afterEpochSec: number): Promise<{ id: string; threadId: string }[]> {
+  const data = (await googleFetch(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=" + encodeURIComponent(`in:sent after:${afterEpochSec}`) + "&maxResults=50",
+  )) as { messages?: { id: string; threadId: string }[] };
+  return data.messages ?? [];
+}
+
+export async function gmailGetSentMeta(id: string): Promise<{ id: string; threadId: string; to: string[]; sentAt: string }> {
+  const m = (await googleFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=metadata&metadataHeaders=To&metadataHeaders=Cc`)) as any;
+  const headers: { name: string; value: string }[] = m.payload?.headers ?? [];
+  const to = [header(headers, "To"), header(headers, "Cc")]
+    .join(",")
+    .split(",")
+    .map((x) => (x.match(/<([^>]+)>/)?.[1] ?? x).trim().toLowerCase())
+    .filter((x) => /^[^@\s]+@[^@\s]+$/.test(x));
+  return { id: m.id, threadId: m.threadId, to, sentAt: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : new Date().toISOString() };
 }
 
 export async function gmailListUnread(extraQuery = ""): Promise<{ id: string; threadId: string }[]> {
