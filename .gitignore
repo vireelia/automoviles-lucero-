@@ -4,3 +4,5 @@ data/*.json
 data/studio_uploads/
 data/studio_outputs/
 .env
+.carolina-sin-crm.json
+scripts/.retell-sin-crm-antes.json
