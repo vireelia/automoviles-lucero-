@@ -281,6 +281,25 @@ export async function gmailListUnread(extraQuery = ""): Promise<{ id: string; th
   return data.messages ?? [];
 }
 
+// FALLO REAL detectado (09/12/2026, incidente real: un aviso de Coches.net
+// -- "AUDI A7" -- se quedó sin contestar para siempre porque dejó de salir
+// como "is:unread" antes de que el poller llegara a procesarlo -- no hay
+// confirmación de cómo se marcó leído, pero el efecto es el mismo:
+// gmailListUnread() nunca vuelve a verlo). Daniel no puede depender SOLO de
+// que Gmail siga marcando el correo como no leído hasta que lo procese --
+// la deduplicación real ya vive en email_processed (por id de mensaje), así
+// que es seguro buscar por ventana de tiempo en vez de por estado de
+// lectura: lo que ya se gestionó se salta por esa colección, nunca por
+// esto.
+export async function gmailListRecent(extraQuery: string, sinceEpochSeconds: number): Promise<{ id: string; threadId: string }[]> {
+  const data = (await googleFetch(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=" +
+      encodeURIComponent(`in:inbox after:${sinceEpochSeconds}${extraQuery ? ` ${extraQuery}` : ""}`) +
+      "&maxResults=100",
+  )) as { messages?: { id: string; threadId: string }[] };
+  return data.messages ?? [];
+}
+
 export type GmailMessage = {
   id: string;
   threadId: string;

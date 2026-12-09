@@ -1,4 +1,4 @@
-import { isGoogleConnected, gmailListUnread, gmailGet, gmailMarkRead } from "../integrations/google.js";
+import { isGoogleConnected, gmailListRecent, gmailGet, gmailMarkRead } from "../integrations/google.js";
 import { processInboundEmail, drainPendingEmailQueue } from "./agent.js";
 import { detectPortal } from "./interest.js";
 import { readCollection, writeCollection } from "../store.js";
@@ -128,9 +128,14 @@ export function startEmailPoller() {
     try {
       // REGLA DE RAMÓN: Daniel solo abre correos de Coches.net y Wallapop.
       // Gmail ni siquiera lista los demás -> nunca se tocan.
-      const list = await withTimeout(gmailListUnread("(from:coches.net OR from:wallapop.com)"), 20_000, "gmail_list");
+      // Ventana de 24h en vez de "is:unread" (ver nota en gmailListRecent) --
+      // lo ya gestionado se descarta aquí mismo por email_processed, sin
+      // gastar ni una llamada de red más, antes de pedir el cuerpo de nada.
+      const sinceEpochSeconds = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
+      const list = await withTimeout(gmailListRecent("(from:coches.net OR from:wallapop.com)", sinceEpochSeconds), 20_000, "gmail_list");
       quotaStrikes = 0;
-      const items = list.slice(0, BATCH);
+      const yaProcesados = new Set(readCollection<{ key: string }>("email_processed").map((p) => p.key.split("|").pop()));
+      const items = list.filter((m) => !yaProcesados.has(m.id)).slice(0, BATCH);
       for (let i = 0; i < items.length; i++) {
         const m = await withTimeout(gmailGet(items[i].id), 20_000, "gmail_get");
         // REGLA DE RAMÓN (26/11/2026, queja real del cliente): Daniel SOLO
