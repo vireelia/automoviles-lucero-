@@ -42,6 +42,26 @@ function humanSpacingMs(): number {
   return MIN_SPACING_MS + Math.floor(Math.random() * (MAX_SPACING_MS - MIN_SPACING_MS));
 }
 let running = false;
+// Vigilancia del ciclo (09/12/2026, incidente real: el poller se quedó
+// `running=true` para siempre -- sospecha de un await colgado, sin
+// confirmar porque no hay acceso a los logs). Si el ciclo lleva más de
+// esto sin soltar la bandera, algo se colgó dentro: se libera igualmente
+// para que el sondeo no muera por completo, y queda constancia.
+const STUCK_MS = 2 * 60 * 1000;
+let runningSince = 0;
+
+// Nunca dejar un await de red sin límite dentro del ciclo -- si cuelga,
+// antes dejaba `running=true` para siempre y el sondeo entero moría en
+// silencio.
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timeout_${label}_${ms}ms`)), ms);
+    promise.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
 
 // FALLO REAL grave detectado (04/11/2026, "porque consumen tantos
 // creditos... eso no es lo que habiamos quedado"): con OpenAI sin crédito
@@ -80,10 +100,27 @@ function looksLikeQuotaError(message: string | undefined): boolean {
 // La deduplicación la lleva processInboundEmail, porque Gmail no nos deja marcar
 // los correos como leídos sin el ámbito gmail.modify.
 export function startEmailPoller() {
+  // Guardia aparte del propio ciclo: si `running` lleva colgado más de
+  // STUCK_MS, algo dentro se quedó en un await sin resolver -- se fuerza
+  // a false para que el sondeo vuelva a avanzar en el siguiente tick, en
+  // vez de quedarse muerto para siempre como pasó el 09/12.
+  setInterval(() => {
+    if (running && runningSince > 0 && Date.now() - runningSince > STUCK_MS) {
+      console.error(`[email] ciclo colgado más de ${STUCK_MS / 1000}s -- se fuerza a avanzar.`);
+      try {
+        const errors = readCollection<{ id: string; message: string; at: string }>("email_poller_errors");
+        writeCollection("email_poller_errors", [...errors, { id: crypto.randomUUID(), message: "ciclo_colgado_forzado", at: new Date().toISOString() }].slice(-50));
+      } catch { /* ver nota de arriba: un aviso fallido no debe romper nada */ }
+      running = false;
+      runningSince = 0;
+    }
+  }, 15 * 1000);
+
   setInterval(async () => {
     if (running || !isGoogleConnected()) return;
     if (Date.now() < quotaCooldownUntil || Date.now() < googleCooldownUntil) return;
     running = true;
+    runningSince = Date.now();
     // Bloqueo en disco además de la bandera de memoria (09/11/2026): con dos
     // procesos, los dos sondearían Gmail a la vez y podrían procesar el mismo
     // correo. Si otro ya está sondeando, este ciclo se salta.
@@ -91,11 +128,11 @@ export function startEmailPoller() {
     try {
       // REGLA DE RAMÓN: Daniel solo abre correos de Coches.net y Wallapop.
       // Gmail ni siquiera lista los demás -> nunca se tocan.
-      const list = await gmailListUnread("(from:coches.net OR from:wallapop.com)");
+      const list = await withTimeout(gmailListUnread("(from:coches.net OR from:wallapop.com)"), 20_000, "gmail_list");
       quotaStrikes = 0;
       const items = list.slice(0, BATCH);
       for (let i = 0; i < items.length; i++) {
-        const m = await gmailGet(items[i].id);
+        const m = await withTimeout(gmailGet(items[i].id), 20_000, "gmail_get");
         // REGLA DE RAMÓN (26/11/2026, queja real del cliente): Daniel SOLO
         // abre/lee/marca y responde correos de Coches.net y Wallapop. Cualquier
         // otro correo (privado del concesionario, cliente directo, proveedor...)
@@ -108,7 +145,7 @@ export function startEmailPoller() {
         if (portalDelRemitente !== "Coches.net" && portalDelRemitente !== "Wallapop") {
           continue;
         }
-        const result = await processInboundEmail({
+        const result = await withTimeout(processInboundEmail({
           messageKey: m.id,
           from: m.from,
           fromName: m.fromName,
@@ -118,7 +155,7 @@ export function startEmailPoller() {
           inReplyTo: m.messageId,
           automated: m.automated,
           receivedAt: m.received_at,
-        });
+        }), 45_000, "process_inbound_email");
         if (result.outcome === "en_cola_fallo_ia" || (result.outcome === "fallo_ia_pendiente_revision" && looksLikeQuotaError(result.error))) {
           quotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
           console.warn(`[email] crédito de IA agotado -- pausando reintentos ${QUOTA_COOLDOWN_MS / 60000} min en vez de cada 30s.`);
@@ -193,5 +230,6 @@ export function startEmailPoller() {
     });
     if (tomado === null) console.log("[email] otro proceso ya está sondeando, se salta este ciclo.");
     running = false;
+    runningSince = 0;
   }, INTERVAL_MS);
 }
