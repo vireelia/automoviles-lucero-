@@ -2232,7 +2232,18 @@ crm.get("/", (req, res) => {
   const appts = list<Appointment>("appointments").filter((a) => a.status !== "cancelled");
   const reservations = list<Reservation>("reservations");
   const handoffs = list<Handoff>("handoffs").filter((h) => h.status === "requested");
-  const mails = list<InboxMail>("email_inbox").filter((m) => m.outcome !== "automated_no_reply" && !m.answered);
+  // Correos por contestar = CLIENTES (remitentes) con algo sin responder,
+  // no correos sueltos ni copias, y nunca archivados (15/12/2026: Inicio
+  // decía 123 cuando muchas eran copias del mismo aviso y archivados).
+  const mails = (() => {
+    const porRemitente = new Map<string, InboxMail>();
+    for (const m of list<InboxMail>("email_inbox")) {
+      if (m.outcome === "automated_no_reply" || m.answered || m.archived) continue;
+      const prev = porRemitente.get(m.from);
+      if (!prev || m.created_at > prev.created_at) porRemitente.set(m.from, m);
+    }
+    return [...porRemitente.values()];
+  })();
   // Aviso real en Hoy de chats con el agente pausado (27/10/2026, "los
   // agentes deben estar atentos siempre a responder... no puedo estar
   // encima yo"): la pausa por chat/remitente individual ya queda visible
