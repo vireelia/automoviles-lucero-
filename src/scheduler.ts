@@ -34,6 +34,11 @@ type Appointment = {
   reminder_6h_sent?: boolean;
   reminder_1h_sent?: boolean;
   team_reminder_30m_sent?: boolean;
+  // Intento hecho (haya salido bien o mal): cada recordatorio se intenta UNA
+  // sola vez. Ver nota en checkAppointmentReminders.
+  reminder_24h_attempted_at?: string;
+  reminder_6h_attempted_at?: string;
+  reminder_1h_attempted_at?: string;
   channel?: string | null;
 };
 
@@ -140,6 +145,26 @@ async function checkAppointmentReminders() {
   // se perdía. Ahora solo se aplican los campos de recordatorio, releyendo
   // dentro del bloqueo, a cada cita que de verdad cambió.
   const marcas = new Map<string, Partial<Appointment>>();
+  // UN SOLO INTENTO por recordatorio (15/12/2026, caso real DEL PESO,
+  // Coches.net: "Recordatorio: en 1 hora..." se intentó 4 veces, a las 08:24,
+  // 08:29, 08:34 y 08:39 -- "esto tiene que seguir un patrón"). Antes la
+  // marca solo se ponía si el envío salía bien; al fallar, este ciclo de
+  // 5 min lo reintentaba mientras siguiera dentro de la ventana. Si llega a
+  // entregarse alguna de esas repeticiones, el cliente recibe el mismo
+  // mensaje varias veces. Ahora el intento se apunta SIEMPRE, antes de
+  // enviar; si falla, sendApptReminder ya deja un aviso al equipo para
+  // hacerlo a mano, y no se vuelve a intentar solo.
+  const intentar = async (appt: Appointment, kind: "24h" | "6h" | "1h", message: string): Promise<boolean> => {
+    const attemptedKey = `reminder_${kind}_attempted_at` as const;
+    const at = new Date().toISOString();
+    await withPersistentLock("col_appointments", () => {
+      const frescos = readCollection<Appointment>("appointments", []);
+      const i = frescos.findIndex((a) => a.id === appt.id);
+      if (i >= 0) frescos[i] = { ...frescos[i], [attemptedKey]: at };
+      writeCollection("appointments", frescos);
+    }, 10_000);
+    return sendApptReminder(appt, message);
+  };
 
   for (const appt of appointments) {
     if (appt.status === "cancelled") continue;
@@ -148,24 +173,24 @@ async function checkAppointmentReminders() {
     const msUntil = when.getTime() - now;
     if (msUntil <= 0) continue;
 
-    if (!appt.reminder_24h_sent && withinWindow(msUntil, businessInfo.reminder.hours_before.long)) {
-      const ok = await sendApptReminder(appt, `Recordatorio: mañana tienes una cita en Automóviles Lucero a las ${appt.requested_time}.`);
+    if (!appt.reminder_24h_sent && !appt.reminder_24h_attempted_at && withinWindow(msUntil, businessInfo.reminder.hours_before.long)) {
+      const ok = await intentar(appt, "24h", `Recordatorio: mañana tienes una cita en Automóviles Lucero a las ${appt.requested_time}.`);
       if (ok) {
         marcas.set(appt.id, { reminder_24h_sent: true });
         console.log(`[scheduler] recordatorio 24h entregado de verdad para ${appt.id}`);
       }
       continue;
     }
-    if (appt.reminder_24h_sent && !appt.reminder_6h_sent && withinWindow(msUntil, businessInfo.reminder.hours_before.mid)) {
-      const ok = await sendApptReminder(appt, `Recordatorio: hoy tienes una cita en Automóviles Lucero a las ${appt.requested_time}.`);
+    if (appt.reminder_24h_sent && !appt.reminder_6h_sent && !appt.reminder_6h_attempted_at && withinWindow(msUntil, businessInfo.reminder.hours_before.mid)) {
+      const ok = await intentar(appt, "6h", `Recordatorio: hoy tienes una cita en Automóviles Lucero a las ${appt.requested_time}.`);
       if (ok) {
         marcas.set(appt.id, { reminder_6h_sent: true });
         console.log(`[scheduler] recordatorio 6h entregado de verdad para ${appt.id}`);
       }
       continue;
     }
-    if (!appt.reminder_24h_sent && !appt.reminder_1h_sent && withinWindow(msUntil, businessInfo.reminder.hours_before.short)) {
-      const ok = await sendApptReminder(appt, `Recordatorio: en 1 hora tienes una cita en Automóviles Lucero (a las ${appt.requested_time}).`);
+    if (!appt.reminder_24h_sent && !appt.reminder_1h_sent && !appt.reminder_1h_attempted_at && withinWindow(msUntil, businessInfo.reminder.hours_before.short)) {
+      const ok = await intentar(appt, "1h", `Recordatorio: en 1 hora tienes una cita en Automóviles Lucero (a las ${appt.requested_time}).`);
       if (ok) {
         marcas.set(appt.id, { reminder_1h_sent: true });
         console.log(`[scheduler] recordatorio 1h (cita de última hora) entregado de verdad para ${appt.id}`);

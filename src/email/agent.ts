@@ -427,6 +427,11 @@ function recordInbox(
   // programador, admin). Sin un bloqueo compartido, uno podía reescribir
   // encima de un correo que el otro acababa de añadir o retener.
   mutateCollectionSync<InboxItem>("email_inbox", (inbox) => {
+  // El mismo correo (mismo remitente + mismo id de Gmail) nunca se registra
+  // dos veces con el mismo resultado: si algo lo reprocesa, no se duplica
+  // en el CRM (caso real 12/12/2026: 16 copias de un aviso de Coches.net).
+  const mk = extra?.messageKey ?? email.messageKey;
+  if (mk && inbox.some((x) => x.from === email.from && x.message_key === mk && x.outcome === outcome)) return inbox;
   inbox.push({
     id: crypto.randomUUID(),
     from: email.from,
@@ -447,7 +452,7 @@ function recordInbox(
     in_reply_to: email.inReplyTo,
     answered: extra?.answered ?? false,
     answered_by: extra?.answered ? (extra?.answeredBy ?? "ia") : undefined,
-    message_key: extra?.messageKey,
+    message_key: extra?.messageKey ?? email.messageKey,
     // Teléfono al que se envió el WhatsApp: lo usa whatsapp-delivery-truth.ts
     // para comprobar la entrega REAL en Zernio (15/12/2026).
     wa_phone: extra?.waPhone,
@@ -920,6 +925,9 @@ export async function processInboundEmail(
       // Cierre por tope de mensajes ya enviado antes (22/11/2026): no se repite;
       // el correo queda como pendiente para el equipo.
       recordInbox(email, "cierre_ya_enviado_pendiente_equipo", { portal: portalInfo.portal, messageKey: email.messageKey });
+      // Marcado como procesado (15/12/2026): sin esto el sondeo lo volvía a
+      // coger cada 30 s y el mismo correo aparecía 16 veces como Pendiente.
+      await marcarProcesado(email, "cierre_ya_enviado_pendiente_equipo");
       return { outcome: "cierre_ya_enviado_pendiente_equipo" };
     }
   } catch (err) {

@@ -465,6 +465,46 @@ app.get("/admin/diagnostico_agentes", requireAdminToken, (_req, res) => {
   });
 });
 
+// Limpieza de "Pendientes" (15/12/2026, Eliud: "esos correos pendientes
+// quítalos del sistema... y que empiecen a salir los correos nuevos que
+// entren hoy en adelante"). ARCHIVA (recuperable desde Archivados, nunca
+// borra) los correos sin responder recibidos antes de `antes_de` y las
+// copias repetidas del mismo correo. Sin ?confirmar=1 solo cuenta.
+app.post("/admin/email/archivar_pendientes", requireAdminToken, (req, res) => {
+  const antesDe = typeof req.query.antes_de === "string" ? req.query.antes_de : "";
+  const corte = Date.parse(antesDe);
+  if (!Number.isFinite(corte)) {
+    res.status(400).json({ error: "falta ?antes_de=<fecha ISO>" });
+    return;
+  }
+  const confirmar = req.query.confirmar === "1";
+  type Row = { id: string; from: string; outcome: string; answered?: boolean; archived?: boolean; message_key?: string; created_at: string; archive_reason?: string };
+  const resumen = { antiguos: 0, duplicados: 0, por_resultado: {} as Record<string, number> };
+  const marcar = (items: Row[]) => {
+    const vistos = new Set<string>();
+    for (const m of items) {
+      if (m.answered || m.archived) continue;
+      const clave = m.message_key ? `${m.from}|${m.message_key}|${m.outcome}` : "";
+      let motivo: string | null = null;
+      if (Date.parse(m.created_at) < corte) motivo = "pendiente_antiguo_limpieza_15_12";
+      else if (clave && vistos.has(clave)) motivo = "copia_duplicada";
+      if (clave) vistos.add(clave);
+      if (!motivo) continue;
+      if (motivo === "copia_duplicada") resumen.duplicados++;
+      else resumen.antiguos++;
+      resumen.por_resultado[m.outcome] = (resumen.por_resultado[m.outcome] ?? 0) + 1;
+      if (confirmar) {
+        m.archived = true;
+        m.archive_reason = motivo;
+      }
+    }
+    return items;
+  };
+  if (confirmar) mutateCollectionSync<Row>("email_inbox", marcar);
+  else marcar(readCollection<Row>("email_inbox").map((x) => ({ ...x })));
+  res.json({ status: "ok", confirmado: confirmar, ...resumen });
+});
+
 // Salud real de los agentes de IA (vigilante, agents-watchdog.ts).
 app.get("/admin/agentes/salud", requireAdminToken, (_req, res) => {
   res.json({ status: "ok", agentes: checkAgentsHealth(), carolina_webhook: lastZernioWatchdogResult() });
