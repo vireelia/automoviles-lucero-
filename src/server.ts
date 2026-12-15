@@ -1,3 +1,4 @@
+import "./net-timeouts.js"; // PRIMERO: límite de tiempo por defecto a toda llamada externa
 import { tourStatus } from "./crm/tour.js";
 import express from "express";
 import PDFDocument from "pdfkit";
@@ -20,6 +21,7 @@ import { verifyRetellSignature } from "./integrations/retell-signature.js";
 import { forwardVoiceAnalysis } from "./integrations/n8n.js";
 import { renderPanel } from "./panel.js";
 import { startScheduler } from "./scheduler.js";
+import { startAgentsWatchdog, checkAgentsHealth } from "./agents-watchdog.js";
 import { startZernioWebhookWatchdog, checkZernioInboundWebhook, lastZernioWatchdogResult } from "./integrations/zernio-webhook-watchdog.js";
 import { readCollection, writeCollection, claimOnce, mutateCollectionSync, writeShard, readAllShards, deleteShard, readShard } from "./store.js";
 import { restoreFromTrash, moveToTrash, moveManyToTrash } from "./crm/trash.js";
@@ -460,6 +462,11 @@ app.get("/admin/diagnostico_agentes", requireAdminToken, (_req, res) => {
     carolina_whatsapp: isWhatsappZernioAgentEnabled(),
     daniel_correo_auto_envio: isEmailAutoSendEnabled(),
   });
+});
+
+// Salud real de los agentes de IA (vigilante, agents-watchdog.ts).
+app.get("/admin/agentes/salud", requireAdminToken, (_req, res) => {
+  res.json({ status: "ok", agentes: checkAgentsHealth(), carolina_webhook: lastZernioWatchdogResult() });
 });
 
 // Vigilante del webhook entrante de Zernio (incidencia 03-15/12/2026).
@@ -2501,6 +2508,7 @@ app.listen(port, () => {
   console.log(`Automóviles Lucero backend escuchando en :${port}`);
   startScheduler();
   startZernioWebhookWatchdog();
+  startAgentsWatchdog();
   startEmailPoller();
   startDailySummary();
   startWhatsappBatchPoller(handleWhatsappZernioBatch);

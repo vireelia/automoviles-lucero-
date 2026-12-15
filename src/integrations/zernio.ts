@@ -69,7 +69,7 @@ let client: Zernio | null = null;
 
 function getClient(): Zernio | null {
   if (!process.env.ZERNIO_API_KEY) return null;
-  if (!client) client = new Zernio({ apiKey: process.env.ZERNIO_API_KEY });
+  if (!client) client = new Zernio({ apiKey: process.env.ZERNIO_API_KEY, timeout: 20_000 }); // por defecto el SDK espera 5 min: un Zernio lento colgaba a Carolina/Daniel
   return client;
 }
 

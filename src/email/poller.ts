@@ -49,6 +49,16 @@ let running = false;
 // para que el sondeo no muera por completo, y queda constancia.
 const STUCK_MS = 2 * 60 * 1000;
 let runningSince = 0;
+// Señal de vida para el vigilante de agentes (agents-watchdog.ts).
+let lastCycleEndedAt = 0;
+export function emailPollerStatus() {
+  const now = Date.now();
+  return {
+    lastCycleEndedAt,
+    inCooldown: now < quotaCooldownUntil || now < googleCooldownUntil,
+    googleConnected: isGoogleConnected(),
+  };
+}
 
 // Nunca dejar un await de red sin límite dentro del ciclo -- si cuelga,
 // antes dejaba `running=true` para siempre y el sondeo entero moría en
@@ -236,5 +246,6 @@ export function startEmailPoller() {
     if (tomado === null) console.log("[email] otro proceso ya está sondeando, se salta este ciclo.");
     running = false;
     runningSince = 0;
+    lastCycleEndedAt = Date.now();
   }, INTERVAL_MS);
 }
