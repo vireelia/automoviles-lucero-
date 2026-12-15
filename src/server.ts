@@ -20,6 +20,7 @@ import { verifyRetellSignature } from "./integrations/retell-signature.js";
 import { forwardVoiceAnalysis } from "./integrations/n8n.js";
 import { renderPanel } from "./panel.js";
 import { startScheduler } from "./scheduler.js";
+import { startZernioWebhookWatchdog, checkZernioInboundWebhook, lastZernioWatchdogResult } from "./integrations/zernio-webhook-watchdog.js";
 import { readCollection, writeCollection, claimOnce, mutateCollectionSync, writeShard, readAllShards, deleteShard, readShard } from "./store.js";
 import { restoreFromTrash, moveToTrash, moveManyToTrash } from "./crm/trash.js";
 import { createAuthUrl, consumeState, exchangeCodeAndStore, googleStatus, describeGoogleError, gmailSearch, gmailGet, gmailGetMetadata, gmailListUnread, calendarBusy, calendarListEvents, type GmailMessage } from "./integrations/google.js";
@@ -459,6 +460,17 @@ app.get("/admin/diagnostico_agentes", requireAdminToken, (_req, res) => {
     carolina_whatsapp: isWhatsappZernioAgentEnabled(),
     daniel_correo_auto_envio: isEmailAutoSendEnabled(),
   });
+});
+
+// Vigilante del webhook entrante de Zernio (incidencia 03-15/12/2026).
+// GET = último resultado de la comprobación horaria; ?ahora=1 la ejecuta ya
+// (reactiva el webhook si Zernio lo desactivó, nunca envía nada a clientes).
+app.get("/admin/zernio/webhook-watchdog", requireAdminToken, async (req, res) => {
+  if (req.query.ahora === "1") {
+    res.json({ status: "ok", result: await checkZernioInboundWebhook() });
+    return;
+  }
+  res.json({ status: "ok", last: lastZernioWatchdogResult() });
 });
 
 app.get("/admin/diagnostico_login", requireAdminToken, (req, res) => {
@@ -2488,6 +2500,7 @@ const port = Number(process.env.PORT ?? 8080);
 app.listen(port, () => {
   console.log(`Automóviles Lucero backend escuchando en :${port}`);
   startScheduler();
+  startZernioWebhookWatchdog();
   startEmailPoller();
   startDailySummary();
   startWhatsappBatchPoller(handleWhatsappZernioBatch);
