@@ -21,6 +21,7 @@ import { verifyRetellSignature } from "./integrations/retell-signature.js";
 import { forwardVoiceAnalysis } from "./integrations/n8n.js";
 import { renderPanel } from "./panel.js";
 import { startScheduler } from "./scheduler.js";
+import { startWhatsappDeliveryTruth } from "./whatsapp-delivery-truth.js";
 import { startAgentsWatchdog, checkAgentsHealth } from "./agents-watchdog.js";
 import { startZernioWebhookWatchdog, checkZernioInboundWebhook, lastZernioWatchdogResult } from "./integrations/zernio-webhook-watchdog.js";
 import { readCollection, writeCollection, claimOnce, mutateCollectionSync, writeShard, readAllShards, deleteShard, readShard } from "./store.js";
@@ -2509,6 +2510,7 @@ app.listen(port, () => {
   startScheduler();
   startZernioWebhookWatchdog();
   startAgentsWatchdog();
+  startWhatsappDeliveryTruth();
   startEmailPoller();
   startDailySummary();
   startWhatsappBatchPoller(handleWhatsappZernioBatch);

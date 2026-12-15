@@ -1,3 +1,4 @@
+import { explainDeliveryError } from "../whatsapp-delivery-truth.js";
 import express from "express";
 import multer from "multer";
 import crypto from "crypto";
@@ -148,7 +149,7 @@ type Handoff = { id: string; lead_phone: string | null; lead_name?: string | nul
 // del CRM -- se guardaban y ahí se quedaban. Se muestran ahora en la ficha
 // del cliente.
 type ConversationSummary = { id: string; phone?: string | null; summary: string; created_at: string };
-type InboxMail = { id: string; from: string; subject: string; text: string; outcome: string; portal?: string | null; draft_note?: string; thread_id?: string; in_reply_to?: string; answered?: boolean; answered_by?: "ia" | "equipo"; read?: boolean; archived?: boolean; internal_note?: string | null; created_at: string };
+type InboxMail = { id: string; from: string; subject: string; text: string; outcome: string; portal?: string | null; draft_note?: string; thread_id?: string; in_reply_to?: string; answered?: boolean; answered_by?: "ia" | "equipo"; read?: boolean; archived?: boolean; internal_note?: string | null; created_at: string; wa_delivery?: { status: string; error_code?: number | null; error_title?: string | null; checked_at: string } };
 // Correo realmente enviado (26/10/2026, "que se parezca lo mas a gmail")
 // -- mismo dato real que ya guardaba deliverEmail en email/agent.ts
 // (email_outbox), nunca leído desde el CRM hasta ahora. Se cruza por
@@ -4265,6 +4266,50 @@ ${selected.archived ? `<div class="activity-item ia">Archivado</div>` : ""}
 // usa agent.ts) y se busca por eso. Cuando ya se le contactó por
 // WhatsApp de verdad, se enlaza directo a esa conversación -- nunca se
 // repite el hilo aquí, vive en WhatsApp.
+// Estado REAL de entrega del WhatsApp a un lead de portal (15/12/2026, "haz
+// que el CRM diga la verdad... siempre tiene que ser así"). El dato lo
+// rellena whatsapp-delivery-truth.ts consultando Zernio cada 3 min; aquí
+// solo se pinta lo que de verdad pasó. Sin dato todavía -> "comprobando",
+// nunca un "enviado" que dé a entender que le llegó.
+function whatsappDeliveryTruthView(selected: InboxMail): { box: string; pill: string; activity: string } {
+  const d = selected.wa_delivery;
+  const warn = (t: string) => `<span class="btn" style="pointer-events:none;display:inline-block;margin-top:6px;background:#fff4e0;color:#8a5a00;border:1px solid var(--warn)">${t}</span>`;
+  if (d?.status === "failed") {
+    const motivo = explainDeliveryError(d.error_code, d.error_title);
+    return {
+      box: `<div class="box" style="background:#fdecea;border:1px solid var(--urgent);margin:12px 0"><b>✕ El WhatsApp NO le llegó.</b> Motivo de Meta: ${esc(motivo)}${d.error_code ? ` (error ${d.error_code})` : ""}. Este cliente no ha recibido nada: escríbele tú por WhatsApp (botón abajo) o gestiónalo en el portal.</div>`,
+      pill: `<span class="btn" style="pointer-events:none;display:inline-block;margin-top:6px;background:var(--urgent-bg,#fdecea);color:var(--urgent,#b3261e);border:1px solid var(--urgent,#b3261e)">✕ WhatsApp NO entregado — ${esc(motivo)}</span>`,
+      activity: `WhatsApp NO entregado: ${motivo}`,
+    };
+  }
+  if (d?.status === "read") {
+    return {
+      box: `<div class="box" style="background:var(--ok-bg);border:1px solid #2e9e55;margin:12px 0">✅ WhatsApp entregado y <b>leído</b> por el cliente. Todavía no ha respondido.</div>`,
+      pill: `<span class="btn ok" style="pointer-events:none;display:inline-block;margin-top:6px">✓ WhatsApp leído — sin respuesta aún</span>`,
+      activity: "WhatsApp entregado y leído (sin respuesta aún)",
+    };
+  }
+  if (d?.status === "delivered") {
+    return {
+      box: `<div class="box" style="background:var(--ok-bg);border:1px solid #2e9e55;margin:12px 0">✅ WhatsApp <b>entregado</b> en el móvil del cliente. Todavía no lo ha leído ni respondido.</div>`,
+      pill: `<span class="btn ok" style="pointer-events:none;display:inline-block;margin-top:6px">✓ WhatsApp entregado — sin leer aún</span>`,
+      activity: "WhatsApp entregado (sin leer aún)",
+    };
+  }
+  if (Date.now() - new Date(selected.created_at).getTime() > 72 * 3600 * 1000) {
+    return {
+      box: `<div class="box" style="background:#fff4e0;border:1px solid var(--warn);margin:12px 0"><b>📤 WhatsApp enviado hace más de 3 días, sin verificar si le llegó.</b> Pulsa «Verificar entrega real» para comprobarlo; si no le llegó, escríbele tú (botón abajo).</div>`,
+      pill: warn("📤 Enviado — entrega no verificada"),
+      activity: "WhatsApp enviado (entrega no verificada)",
+    };
+  }
+  return {
+    box: `<div class="box" style="background:#fff4e0;border:1px solid var(--warn);margin:12px 0"><b>⏳ WhatsApp enviado, comprobando si le llegó.</b> El sistema lo verifica solo en Zernio cada pocos minutos y aquí aparecerá si se entregó, si lo leyó o si falló y por qué.</div>`,
+    pill: warn("⏳ WhatsApp enviado — comprobando entrega"),
+    activity: "WhatsApp enviado (comprobando entrega)",
+  };
+}
+
 function wallapopDetailFor(selected: InboxMail, allLeads: Lead[], volver: string): { detail: string; activity: string } {
   const contact = extractWallapopContact(selected.text);
   const phone = contact?.phone ? (contact.phone.startsWith("+") ? contact.phone : `+${contact.phone}`) : null;
@@ -4281,10 +4326,11 @@ function wallapopDetailFor(selected: InboxMail, allLeads: Lead[], volver: string
   // antes si de verdad hay algo que ver, y si no, se dice la verdad en
   // vez de enlazar a algo vacío.
   const hayRespuestaDelCliente = phone ? list<WhatsappMessage>("whatsapp_inbox").some((m) => m.phone === phone.replace(/^\+/, "")) : false;
+  const waTruth = whatsappDeliveryTruthView(selected);
   const statusBox = yaContactado
     ? (phone && hayRespuestaDelCliente
         ? `<div class="box" style="background:var(--ok-bg);border:1px solid #2e9e55;margin:12px 0">✅ Contactado por WhatsApp y el cliente respondió. <a href="/crm/contactos/whatsapp?q=${encodeURIComponent(phone)}">Ver la conversación ↗</a></div>`
-        : `<div class="box" style="background:#fff4e0;border:1px solid var(--warn);margin:12px 0"><b>📤 Plantilla de WhatsApp enviada, pero la entrega NO está confirmada.</b> El cliente aún no ha respondido. Pulsa «Verificar entrega real» para comprobar si de verdad le llegó; si no, escríbele tú por WhatsApp (botón abajo) o gestiónalo en Wallapop. (Comprobado 25/11: hay plantillas que Zernio acepta pero no llegan a entregarse.)</div>`)
+        : waTruth.box)
     : selected.outcome === "pendiente_whatsapp_manual"
       ? `<div class="box" style="background:#fdecea;border:1px solid var(--urgent);margin:12px 0"><b>El envío automático por WhatsApp falló.</b> Hace falta escribirle a mano.${phone ? ` ${waButton(phone, "")}` : ""}${selected.draft_note ? `<div class="box" style="background:var(--ok-bg);white-space:pre-wrap;margin-top:8px">${esc(selected.draft_note)}</div>` : ""}</div>`
       : phone
@@ -4305,7 +4351,7 @@ function wallapopDetailFor(selected: InboxMail, allLeads: Lead[], volver: string
   const contactoPill = yaContactado
     ? (hayRespuestaDelCliente
         ? `<span class="btn ok" style="pointer-events:none;display:inline-block;margin-top:6px">✓ Contactado y el cliente respondió</span>`
-        : `<span class="btn" style="pointer-events:none;display:inline-block;margin-top:6px;background:#fff4e0;color:#8a5a00;border:1px solid var(--warn)">📤 Plantilla enviada — entrega sin confirmar</span>`)
+        : waTruth.pill)
     : `<span class="btn" style="pointer-events:none;display:inline-block;margin-top:6px;background:var(--urgent-bg,#fdecea);color:var(--urgent,#b3261e);border:1px solid var(--urgent,#b3261e)">✕ Carolina no le ha contactado todavía</span>`;
   // Petición real (21/11/2026, "tampoco está el botón... para que el
   // equipo también le pueda enviar un mensaje por WhatsApp"): el equipo
@@ -4336,7 +4382,7 @@ ${!selected.archived ? `<button class="btn light" type="submit" name="accion" va
 </form>`;
   const activity = `<h3 style="margin-top:0">Actividad</h3>
 <div class="activity-item email">Aviso de Wallapop recibido<time>${esc(fmtDate(selected.created_at))}</time></div>
-${yaContactado ? (hayRespuestaDelCliente ? `<div class="activity-item ia">Contactado por WhatsApp — el cliente respondió</div>` : `<div class="activity-item ia">Plantilla de WhatsApp enviada (entrega sin confirmar)</div>`) : ""}
+${yaContactado ? (hayRespuestaDelCliente ? `<div class="activity-item ia">Contactado por WhatsApp — el cliente respondió</div>` : `<div class="activity-item ia">${esc(waTruth.activity)}</div>`) : ""}
 ${selected.answered ? `<div class="activity-item ia">Gestionado por el equipo en Wallapop</div>` : ""}
 ${selected.archived ? `<div class="activity-item ia">Archivado</div>` : ""}
 <h3>Notas internas</h3>
@@ -4531,8 +4577,15 @@ function correoContactos(f: MsgFilter, q: string, pageNum: number, navBase: stri
     // la lista, indistinguible de uno que de verdad nadie ha tocado.
     const yaContactadoPorWhatsapp = m.outcome === "sent_whatsapp_automatico" || m.outcome === "sent_whatsapp_plantilla";
     const rowClass = isSelected ? " active" : c.read || c.answered || yaContactadoPorWhatsapp ? " leido" : "";
+    const wd = m.wa_delivery?.status;
     const estadoTag = yaContactadoPorWhatsapp
-      ? `<span class="tag" style="background:#fff4e0;color:#8a5a00;border:1px solid var(--warn);font-size:10px;padding:2px 6px" title="Se envió la plantilla de WhatsApp; la entrega no está confirmada hasta que el cliente responda o se verifique">📤 Plantilla enviada</span>`
+      ? wd === "failed"
+        ? `<span class="tag" style="background:#fdecea;color:#b3261e;border:1px solid #b3261e;font-size:10px;padding:2px 6px" title="${esc(explainDeliveryError(m.wa_delivery?.error_code, m.wa_delivery?.error_title))}">✕ WhatsApp no entregado</span>`
+        : wd === "read" || wd === "delivered"
+          ? `<span class="tag" style="background:var(--ok-bg);color:#1e7a3f;border:1px solid #2e9e55;font-size:10px;padding:2px 6px">✓ WhatsApp ${wd === "read" ? "leído" : "entregado"}</span>`
+          : Date.now() - new Date(m.created_at).getTime() > 72 * 3600 * 1000
+            ? `<span class="tag" style="background:#fff4e0;color:#8a5a00;border:1px solid var(--warn);font-size:10px;padding:2px 6px">📤 Entrega no verificada</span>`
+            : `<span class="tag" style="background:#fff4e0;color:#8a5a00;border:1px solid var(--warn);font-size:10px;padding:2px 6px" title="El sistema está comprobando en Zernio si le llegó">⏳ Comprobando entrega</span>`
       : !c.answered
         ? `<span class="tag" style="background:var(--warn);color:#fff;font-size:10px;padding:2px 6px">Pendiente</span>`
         : "";

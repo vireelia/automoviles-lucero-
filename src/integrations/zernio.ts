@@ -252,19 +252,21 @@ export async function getRecentWhatsappMessages(
 export async function getRealDeliveryStatus(
   conversationId: string,
   limit = 10,
-): Promise<{ ok: true; messages: { text: string | null; direction: string; createdAt: string; deliveryStatus: string | null; deliveredAt: string | null; readAt: string | null }[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; messages: { text: string | null; direction: string; createdAt: string; deliveryStatus: string | null; deliveredAt: string | null; readAt: string | null; deliveryError: { code: number | null; title: string | null } | null }[] } | { ok: false; error: string }> {
   const zernio = getClient();
   const accountId = process.env.ZERNIO_WHATSAPP_ACCOUNT_ID;
   if (!zernio || !accountId) return { ok: false, error: "zernio_whatsapp_no_configurado" };
   try {
     const { data } = await zernio.messages.getInboxConversationMessages({ path: { conversationId }, query: { accountId, limit, sortOrder: "desc" } });
-    const messages = (data.messages ?? []).map((m: { message?: string | null; direction: string; createdAt: string; deliveryStatus?: string | null; deliveredAt?: string | null; readAt?: string | null }) => ({
+    const messages = (data.messages ?? []).map((m: { message?: string | null; direction: string; createdAt: string; deliveryStatus?: string | null; deliveredAt?: string | null; readAt?: string | null; deliveryError?: { code?: number; title?: string; message?: string } | null }) => ({
       text: m.message ?? null,
       direction: m.direction,
       createdAt: m.createdAt,
       deliveryStatus: m.deliveryStatus ?? null,
       deliveredAt: m.deliveredAt ?? null,
       readAt: m.readAt ?? null,
+      // Motivo real que da Meta cuando falla (p. ej. 131042 = falta método de pago).
+      deliveryError: m.deliveryError ? { code: m.deliveryError.code ?? null, title: m.deliveryError.title ?? m.deliveryError.message ?? null } : null,
     }));
     return { ok: true, messages };
   } catch (err) {

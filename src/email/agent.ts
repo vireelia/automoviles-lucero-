@@ -411,12 +411,15 @@ type InboxItem = {
   message_key?: string;
   created_at: string;
   received_at?: string | null;
+  wa_phone?: string;
+  // Entrega REAL del WhatsApp en Zernio (whatsapp-delivery-truth.ts).
+  wa_delivery?: { status: string; error_code?: number | null; error_title?: string | null; checked_at: string };
 };
 
 function recordInbox(
   email: InboundEmail,
   outcome: string,
-  extra?: { portal?: string | null; draftNote?: string; answered?: boolean; answeredBy?: "ia" | "equipo"; messageKey?: string },
+  extra?: { portal?: string | null; draftNote?: string; answered?: boolean; answeredBy?: "ia" | "equipo"; messageKey?: string; waPhone?: string },
 ) {
   // Bajo bloqueo (09/11/2026, auditoría de concurrencia): recordInbox,
   // sendPendingDailyCapEmails y la ruta de contención de disculpas escriben
@@ -445,6 +448,9 @@ function recordInbox(
     answered: extra?.answered ?? false,
     answered_by: extra?.answered ? (extra?.answeredBy ?? "ia") : undefined,
     message_key: extra?.messageKey,
+    // Teléfono al que se envió el WhatsApp: lo usa whatsapp-delivery-truth.ts
+    // para comprobar la entrega REAL en Zernio (15/12/2026).
+    wa_phone: extra?.waPhone,
     created_at: new Date().toISOString(),
     // "de donde sacaste tantos correos" (03/11/2026): created_at es cuándo
     // el sistema PROCESÓ el correo, no cuándo llegó de verdad -- si hay
@@ -579,7 +585,7 @@ async function contactLeadViaWhatsapp(
     // aunque Carolina ya lo hizo. Mismo criterio que el envío directo por
     // correo más abajo (outcome "sent"): solo se marca cuando de verdad se
     // entregó, nunca al fallar.
-    recordInbox(email, "sent_whatsapp_automatico", { portal, answered: true, answeredBy: "ia" });
+    recordInbox(email, "sent_whatsapp_automatico", { portal, answered: true, answeredBy: "ia", waPhone });
     await marcarProcesado(email, "sent_whatsapp_automatico");
     return { outcome: "sent_whatsapp_automatico", reply };
   }
@@ -621,7 +627,7 @@ async function contactLeadViaWhatsapp(
           ? `(plantilla de primer contacto enviada. IMPORTANTE: el ${vehicleLabel || "vehículo"} por el que preguntó en ${portalLabel} YA NO está disponible. Si responde, díselo con naturalidad y aplica la regla de VENTA PERDIDA: enseña 2-3 opciones reales, envía el enlace del catálogo y pídele marca y modelo para concertarle una visita o reserva.)`
           : `(plantilla de primer contacto enviada sobre ${vehicleLabel || "el vehículo consultado"})`,
       );
-      recordInbox(email, "sent_whatsapp_plantilla", { portal, answered: true, answeredBy: "ia" });
+      recordInbox(email, "sent_whatsapp_plantilla", { portal, answered: true, answeredBy: "ia", waPhone });
       await marcarProcesado(email, "sent_whatsapp_plantilla");
       return { outcome: "sent_whatsapp_plantilla" };
     }
